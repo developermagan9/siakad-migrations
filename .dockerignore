@@ -1,0 +1,7 @@
+bin
+.git
+.idea
+.vscode
+dev
+*.log
+.env
