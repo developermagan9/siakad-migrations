@@ -52,6 +52,10 @@ Database tes: `DB_NAME=siakad_test ./bin/siakad-migrations migrate`.
 | V2 | `user_session`, `refresh_token` (rotasi), `password_reset_token` |
 | V3 | `audit_log` (append-only lewat trigger) |
 | V4 | Izin bawaan (`user:read`, `user:write`, `role:read`, `role:write`) dan peran `SUPER_ADMIN` |
+| V5 | Kolom `permission.self_service` (izin swalayan `*_own`, lihat di bawah) |
+| V6 | `faculty`, `study_program` (jenjang D3/D4/S1/S2/S3/PROFESI) |
+| V7 | `lecturer` (akun login opsional), `student` (akun login wajib, `nim` unik, dosen wali → `lecturer`) |
+| V8 | Izin `faculty:*`, `lecturer:*`, `student:*`, `student:read_own`; peran bawaan `MAHASISWA` |
 
 Akun pengguna **tidak** dibuat di migrasi; kredensial tidak boleh ada di repo.
 
@@ -69,18 +73,29 @@ Akun pengguna **tidak** dibuat di migrasi; kredensial tidak boleh ada di repo.
 ## Menambah izin untuk modul baru
 
 Kode izin harus sama dengan konstanta di `siakad-backend/pkg/permission`. Tambahkan lewat migrasi
-baru (jangan ubah V4):
+baru (jangan ubah migrasi lama; contoh lengkap: `V8__seed_academic_permissions.sql`):
 
 ```sql
-INSERT INTO permission (code, module, description, sort_order) VALUES
-  ('faculty:read',  'Fakultas', 'Lihat daftar dan detail fakultas', 100),
-  ('faculty:write', 'Fakultas', 'Tambah dan ubah fakultas', 110);
+INSERT INTO permission (code, module, description, self_service, sort_order) VALUES
+  ('krs:read',     'KRS', 'Lihat KRS semua mahasiswa', 0, 200),
+  ('krs:read_own', 'KRS', 'Lihat KRS diri sendiri (swalayan)', 1, 210);
 
 -- Agar daftar izin Super Admin di UI lengkap (secara efektif Super Admin sudah memiliki semua izin).
 INSERT INTO role_permission (role_id, permission_code)
-SELECT r.id, p.code FROM role r JOIN permission p ON p.code IN ('faculty:read', 'faculty:write')
+SELECT r.id, p.code FROM role r JOIN permission p ON p.code IN ('krs:read', 'krs:read_own')
  WHERE r.code = 'SUPER_ADMIN';
+
+-- Izin swalayan untuk mahasiswa: INSERT IGNORE agar penyesuaian Super Admin lewat UI tidak ditimpa.
+INSERT IGNORE INTO role_permission (role_id, permission_code)
+SELECT id, 'krs:read_own' FROM role WHERE code = 'MAHASISWA';
 ```
+
+**Izin swalayan** (`self_service = 1`, akhiran `_own`) hanya membuka data milik pemegangnya sendiri,
+jadi admin boleh memberikannya walau tidak memilikinya (dikecualikan dari aturan anti-eskalasi di
+backend). Izin yang membuka data orang lain **tidak boleh** ditandai swalayan.
+
+Peran bawaan (`is_builtin = 1`): kodenya tetap dan tidak dapat dihapus. `SUPER_ADMIN` terkunci
+penuh; `MAHASISWA` boleh diubah nama/deskripsi/izinnya oleh Super Admin lewat UI.
 
 ## Artefak & Pengujian
 
