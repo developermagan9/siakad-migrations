@@ -97,6 +97,13 @@ backend). Izin yang membuka data orang lain **tidak boleh** ditandai swalayan.
 Peran bawaan (`is_builtin = 1`): kodenya tetap dan tidak dapat dihapus. `SUPER_ADMIN` terkunci
 penuh; `MAHASISWA` boleh diubah nama/deskripsi/izinnya oleh Super Admin lewat UI.
 
+## Deploy ke VPS (CI/CD)
+
+Push ke `main` → GitHub Actions: test → build image → kirim ke VPS → `deploy.sh migrate <sha>`
+(runner dijalankan di jaringan Docker `siakad-net` dengan akun `siakad_migrator`). Merge repo ini
+**sebelum** perubahan backend yang membutuhkan skema baru. Detail server: bagian "Deploy ke VPS" di
+DEVELOPMENT.md siakad-backend.
+
 ## Artefak & Pengujian
 
 - Image Docker (`Dockerfile`): dijalankan sebagai job deploy sebelum rilis backend.
