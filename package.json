@@ -1,0 +1,30 @@
+{
+  "name": "siakad-migrations",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Migrasi skema database SIAKAD Universitas Sanata Dharma",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "migrate": "node src/cli.ts migrate",
+    "validate": "node src/cli.ts validate",
+    "info": "node src/cli.ts info",
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc --noEmit",
+    "lint": "oxlint src test",
+    "format": "prettier --write .",
+    "format:check": "prettier --check ."
+  },
+  "packageManager": "pnpm@11.22.0",
+  "dependencies": {
+    "mysql2": "^3.27.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "oxlint": "^1.98.0",
+    "prettier": "^3.10.3",
+    "typescript": "5.9.3"
+  }
+}

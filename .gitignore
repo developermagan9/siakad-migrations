@@ -1,3 +1,4 @@
+node_modules/
 bin/
 out/
 .idea/
@@ -5,8 +6,6 @@ out/
 .DS_Store
 .env
 *.log
-*.exe
-coverage.out
 
 # Panduan pengembangan disimpan lokal, tidak di repo
 DEVELOPMENT.md

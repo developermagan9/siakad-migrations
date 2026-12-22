@@ -25,21 +25,27 @@ done
 echo "==> Database & akun"
 docker exec -i -e MYSQL_PWD="$MYSQL_ROOT_PASSWORD" "$MYSQL_CONTAINER" mysql -uroot < dev/setup-local-db.sql
 
-echo "==> Build runner Go"
-mkdir -p bin
-go build -o bin/siakad-migrations ./cmd/migrator
+echo "==> Dependensi runner"
+pnpm install --frozen-lockfile --silent
 
 echo "==> Migrasi"
-./bin/siakad-migrations migrate
-./bin/siakad-migrations info
+node src/cli.ts migrate
+node src/cli.ts info
 
-if [ -d ../siakad-backend ]; then
+SUPERADMIN_ARGS=(--username "$SUPERADMIN_USERNAME" --full-name "$SUPERADMIN_FULL_NAME" --email "$SUPERADMIN_EMAIL" --if-not-exists)
+if [ -d ../siakad-backend-nest ]; then
+  echo "==> Akun Super Admin ($SUPERADMIN_USERNAME)"
+  (
+    cd ../siakad-backend-nest
+    pnpm install --frozen-lockfile --silent
+    pnpm -s build
+    SIAKAD_ADMIN_PASSWORD="$SUPERADMIN_PASSWORD" node dist/admin.js create-superadmin "${SUPERADMIN_ARGS[@]}"
+  )
+elif [ -d ../siakad-backend ]; then
   echo "==> Akun Super Admin ($SUPERADMIN_USERNAME)"
   (
     cd ../siakad-backend
-    SIAKAD_ADMIN_PASSWORD="$SUPERADMIN_PASSWORD" SIAKAD_PROFILE=local go run ./cmd/admin create-superadmin \
-      --username "$SUPERADMIN_USERNAME" --full-name "$SUPERADMIN_FULL_NAME" --email "$SUPERADMIN_EMAIL" \
-      --if-not-exists
+    SIAKAD_ADMIN_PASSWORD="$SUPERADMIN_PASSWORD" SIAKAD_PROFILE=local go run ./cmd/admin create-superadmin "${SUPERADMIN_ARGS[@]}"
   )
 fi
 
