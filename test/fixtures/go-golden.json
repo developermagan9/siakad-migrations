@@ -1,0 +1,136 @@
+[
+  {
+    "version": 1,
+    "description": "identity rbac",
+    "filename": "V1__identity_rbac.sql",
+    "checksum": "703ce1b84036223e5216df8e18a9610b39baded58cf1bc088964fcd27d23692e",
+    "statements": [
+      "-- Pengguna dan RBAC (lihat dokumen 07): pengguna punya banyak peran, peran = kumpulan izin.\n-- Izin didefinisikan di kode backend dan didaftarkan lewat migrasi (lihat V4).\n\nCREATE TABLE app_user (\n  id                    BINARY(16)   NOT NULL,\n  username              VARCHAR(100) NOT NULL,\n  email                 VARCHAR(254) NULL,\n  full_name             VARCHAR(150) NOT NULL,\n  password_hash         VARCHAR(255) NOT NULL,\n  status                VARCHAR(20)  NOT NULL DEFAULT 'ACTIVE',\n  must_change_password  TINYINT(1)   NOT NULL DEFAULT 0,\n  password_changed_at   DATETIME(6)  NULL,\n  failed_login_count    INT          NOT NULL DEFAULT 0,\n  locked_until          DATETIME(6)  NULL,\n  last_login_at         DATETIME(6)  NULL,\n  created_at            DATETIME(6)  NOT NULL DEFAULT CURRENT_TIMESTAMP(6),\n  created_by            BINARY(16)   NULL,\n  updated_at            DATETIME(6)  NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),\n  updated_by            BINARY(16)   NULL,\n  version               BIGINT       NOT NULL DEFAULT 0,\n  PRIMARY KEY (id),\n  UNIQUE KEY uk_app_user_username (username),\n  UNIQUE KEY uk_app_user_email (email),\n  KEY idx_app_user_status (status),\n  CONSTRAINT ck_app_user_status CHECK (status IN ('ACTIVE', 'DISABLED')),\n  CONSTRAINT ck_app_user_failed_login_count CHECK (failed_login_count >= 0)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci",
+      "CREATE TABLE role (\n  id           BINARY(16)   NOT NULL,\n  code         VARCHAR(50)  NOT NULL,\n  name         VARCHAR(100) NOT NULL,\n  description  VARCHAR(255) NULL,\n  is_builtin   TINYINT(1)   NOT NULL DEFAULT 0,\n  created_at   DATETIME(6)  NOT NULL DEFAULT CURRENT_TIMESTAMP(6),\n  created_by   BINARY(16)   NULL,\n  updated_at   DATETIME(6)  NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),\n  updated_by   BINARY(16)   NULL,\n  version      BIGINT       NOT NULL DEFAULT 0,\n  PRIMARY KEY (id),\n  UNIQUE KEY uk_role_code (code),\n  CONSTRAINT ck_role_code CHECK (REGEXP_LIKE(code, '^[A-Z][A-Z0-9_]{1,49}$', 'c'))\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci",
+      "CREATE TABLE permission (\n  code         VARCHAR(100) NOT NULL,\n  module       VARCHAR(50)  NOT NULL,\n  description  VARCHAR(255) NOT NULL,\n  sort_order   INT          NOT NULL DEFAULT 0,\n  PRIMARY KEY (code),\n  CONSTRAINT ck_permission_code CHECK (REGEXP_LIKE(code, '^[a-z][a-z_]*:[a-z][a-z_]*$', 'c'))\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci",
+      "CREATE TABLE role_permission (\n  role_id          BINARY(16)   NOT NULL,\n  permission_code  VARCHAR(100) NOT NULL,\n  PRIMARY KEY (role_id, permission_code),\n  KEY idx_role_permission_permission (permission_code),\n  CONSTRAINT fk_role_permission_role FOREIGN KEY (role_id) REFERENCES role (id) ON DELETE CASCADE,\n  CONSTRAINT fk_role_permission_permission FOREIGN KEY (permission_code) REFERENCES permission (code)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci",
+      "CREATE TABLE user_role (\n  user_id     BINARY(16)   NOT NULL,\n  role_id     BINARY(16)   NOT NULL,\n  created_at  DATETIME(6)  NOT NULL DEFAULT CURRENT_TIMESTAMP(6),\n  created_by  BINARY(16)   NULL,\n  PRIMARY KEY (user_id, role_id),\n  KEY idx_user_role_role (role_id),\n  CONSTRAINT fk_user_role_user FOREIGN KEY (user_id) REFERENCES app_user (id),\n  CONSTRAINT fk_user_role_role FOREIGN KEY (role_id) REFERENCES role (id)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+    ]
+  },
+  {
+    "version": 2,
+    "description": "sessions and tokens",
+    "filename": "V2__sessions_and_tokens.sql",
+    "checksum": "c03410b24284a5ce5440fdbfd41b02347e129feb2e34b63740aaed60f34d84ff",
+    "statements": [
+      "-- Sesi login, refresh token (rotasi), dan token reset kata sandi.\n--\n-- Satu login = satu baris user_session (satu perangkat/browser). Setiap refresh memutar token:\n-- baris refresh_token lama diberi rotated_at + replaced_by, lalu token baru dibuat untuk sesi yang\n-- sama. Token yang sudah diputar lalu dipakai lagi (di luar masa toleransi) dianggap dicuri dan\n-- seluruh sesinya dicabut. Yang disimpan hanya hash SHA-256 dari token, tidak pernah token asli.\n\nCREATE TABLE user_session (\n  id             BINARY(16)   NOT NULL,\n  user_id        BINARY(16)   NOT NULL,\n  ip_address     VARCHAR(45)  NULL,\n  user_agent     VARCHAR(255) NULL,\n  created_at     DATETIME(6)  NOT NULL DEFAULT CURRENT_TIMESTAMP(6),\n  last_seen_at   DATETIME(6)  NOT NULL DEFAULT CURRENT_TIMESTAMP(6),\n  expires_at     DATETIME(6)  NOT NULL,\n  revoked_at     DATETIME(6)  NULL,\n  revoke_reason  VARCHAR(30)  NULL,\n  PRIMARY KEY (id),\n  KEY idx_user_session_user (user_id, revoked_at, expires_at),\n  CONSTRAINT fk_user_session_user FOREIGN KEY (user_id) REFERENCES app_user (id),\n  CONSTRAINT ck_user_session_revoke_reason CHECK (\n    revoke_reason IS NULL OR revoke_reason IN (\n      'LOGOUT', 'USER_REVOKED', 'ADMIN_REVOKED', 'PASSWORD_CHANGED', 'PASSWORD_RESET',\n      'USER_DISABLED', 'REUSE_DETECTED'))\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci",
+      "CREATE TABLE refresh_token (\n  id           BINARY(16)   NOT NULL,\n  session_id   BINARY(16)   NOT NULL,\n  token_hash   CHAR(64)     NOT NULL,\n  expires_at   DATETIME(6)  NOT NULL,\n  rotated_at   DATETIME(6)  NULL,\n  replaced_by  BINARY(16)   NULL,\n  created_at   DATETIME(6)  NOT NULL DEFAULT CURRENT_TIMESTAMP(6),\n  PRIMARY KEY (id),\n  UNIQUE KEY uk_refresh_token_hash (token_hash),\n  KEY idx_refresh_token_session (session_id),\n  CONSTRAINT fk_refresh_token_session FOREIGN KEY (session_id) REFERENCES user_session (id) ON DELETE CASCADE\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci",
+      "CREATE TABLE password_reset_token (\n  id            BINARY(16)   NOT NULL,\n  user_id       BINARY(16)   NOT NULL,\n  token_hash    CHAR(64)     NOT NULL,\n  expires_at    DATETIME(6)  NOT NULL,\n  used_at       DATETIME(6)  NULL,\n  requested_ip  VARCHAR(45)  NULL,\n  created_at    DATETIME(6)  NOT NULL DEFAULT CURRENT_TIMESTAMP(6),\n  PRIMARY KEY (id),\n  UNIQUE KEY uk_password_reset_token_hash (token_hash),\n  KEY idx_password_reset_token_user (user_id, created_at),\n  CONSTRAINT fk_password_reset_token_user FOREIGN KEY (user_id) REFERENCES app_user (id)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+    ]
+  },
+  {
+    "version": 3,
+    "description": "audit log",
+    "filename": "V3__audit_log.sql",
+    "checksum": "a823c9644089a7ca9806c1719b21a4a0e449f3dcf513df970f6ba012ee93201e",
+    "statements": [
+      "-- Audit log append-only (lihat dokumen 05, 5.7).\n\nCREATE TABLE audit_log (\n  id           BINARY(16)   NOT NULL,\n  actor_id     BINARY(16)   NULL,\n  action       VARCHAR(100) NOT NULL,\n  entity       VARCHAR(100) NOT NULL,\n  entity_id    VARCHAR(100) NULL,\n  before_json  JSON         NULL,\n  after_json   JSON         NULL,\n  ip_address   VARCHAR(45)  NULL,\n  trace_id     VARCHAR(64)  NULL,\n  created_at   DATETIME(6)  NOT NULL DEFAULT CURRENT_TIMESTAMP(6),\n  PRIMARY KEY (id),\n  KEY idx_audit_entity (entity, entity_id, created_at),\n  KEY idx_audit_actor (actor_id, created_at),\n  KEY idx_audit_created (created_at)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci",
+      "CREATE TRIGGER trg_audit_log_no_update\nBEFORE UPDATE ON audit_log\nFOR EACH ROW\nBEGIN\n  SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'audit_log bersifat append-only';\nEND",
+      "CREATE TRIGGER trg_audit_log_no_delete\nBEFORE DELETE ON audit_log\nFOR EACH ROW\nBEGIN\n  SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'audit_log bersifat append-only';\nEND"
+    ]
+  },
+  {
+    "version": 4,
+    "description": "seed rbac",
+    "filename": "V4__seed_rbac.sql",
+    "checksum": "c86e3f8774df576d8a729cfb69d1ec59bb826b94d932c9cf92f64e738b18c7fa",
+    "statements": [
+      "-- Izin bawaan dan peran Super Admin.\n--\n-- Kode izin harus sama dengan konstanta di siakad-backend (pkg/permission). Izin baru untuk modul\n-- baru ditambahkan lewat migrasi baru, bukan dengan mengubah file ini.\n--\n-- SUPER_ADMIN otomatis memiliki SEMUA izin (diperiksa di backend), termasuk izin yang ditambahkan\n-- nanti; baris role_permission di bawah hanya agar daftar izinnya tampil lengkap di UI.\n--\n-- Akun Super Admin pertama TIDAK dibuat di sini (kredensial tidak boleh ada di migrasi).\n-- Buat dengan: siakad-backend `go run ./cmd/admin create-superadmin` (lihat README backend).\n\nINSERT INTO permission (code, module, description, sort_order) VALUES\n  ('user:read',  'Pengguna', 'Lihat daftar dan detail pengguna', 10),\n  ('user:write', 'Pengguna', 'Tambah dan ubah pengguna, atur peran, status, reset kata sandi, cabut sesi', 20),\n  ('role:read',  'Peran',    'Lihat daftar peran dan izinnya', 30),\n  ('role:write', 'Peran',    'Tambah, ubah, dan hapus peran beserta izinnya', 40)",
+      "INSERT INTO role (id, code, name, description, is_builtin) VALUES (\n  UUID_TO_BIN('01938a70-0000-7000-8100-000000000001'),\n  'SUPER_ADMIN',\n  'Super Admin',\n  'Akses penuh ke seluruh fitur. Peran bawaan, tidak dapat diubah atau dihapus.',\n  1\n)",
+      "INSERT INTO role_permission (role_id, permission_code)\nSELECT r.id, p.code\n  FROM role r\n  CROSS JOIN permission p\n WHERE r.code = 'SUPER_ADMIN'"
+    ]
+  },
+  {
+    "version": 5,
+    "description": "permission self service",
+    "filename": "V5__permission_self_service.sql",
+    "checksum": "63fc2a6c7551ce18d1b56c6b5e407169722b017903ddf28cde9ed62b8ab9921c",
+    "statements": [
+      "-- Izin swalayan: izin yang hanya membuka data milik pemegangnya sendiri (akhiran `_own`, mis.\n-- `student:read_own`). Memberikannya tidak bisa menaikkan hak si pemberi, jadi backend\n-- mengecualikannya dari aturan anti-eskalasi (aktor hanya boleh memberi izin yang ia miliki).\n\nALTER TABLE permission\n  ADD COLUMN self_service TINYINT(1) NOT NULL DEFAULT 0 AFTER description"
+    ]
+  },
+  {
+    "version": 6,
+    "description": "faculty study program",
+    "filename": "V6__faculty_study_program.sql",
+    "checksum": "fc364ef0c82c5c4a3808289bc1dd90730ff7f194c920b8a4c1bea7984c049ab4",
+    "statements": [
+      "-- Fakultas dan program studi.\n\nCREATE TABLE faculty (\n  id          BINARY(16)   NOT NULL,\n  code        VARCHAR(20)  NOT NULL,\n  name        VARCHAR(150) NOT NULL,\n  created_at  DATETIME(6)  NOT NULL DEFAULT CURRENT_TIMESTAMP(6),\n  created_by  BINARY(16)   NULL,\n  updated_at  DATETIME(6)  NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),\n  updated_by  BINARY(16)   NULL,\n  version     BIGINT       NOT NULL DEFAULT 0,\n  PRIMARY KEY (id),\n  UNIQUE KEY uk_faculty_code (code),\n  CONSTRAINT ck_faculty_code CHECK (REGEXP_LIKE(code, '^[A-Z0-9][A-Z0-9_-]{0,19}$', 'c'))\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci",
+      "CREATE TABLE study_program (\n  id          BINARY(16)   NOT NULL,\n  faculty_id  BINARY(16)   NOT NULL,\n  code        VARCHAR(20)  NOT NULL,\n  name        VARCHAR(150) NOT NULL,\n  level       VARCHAR(10)  NOT NULL,\n  created_at  DATETIME(6)  NOT NULL DEFAULT CURRENT_TIMESTAMP(6),\n  created_by  BINARY(16)   NULL,\n  updated_at  DATETIME(6)  NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),\n  updated_by  BINARY(16)   NULL,\n  version     BIGINT       NOT NULL DEFAULT 0,\n  PRIMARY KEY (id),\n  UNIQUE KEY uk_study_program_code (code),\n  KEY idx_study_program_faculty (faculty_id),\n  CONSTRAINT fk_study_program_faculty FOREIGN KEY (faculty_id) REFERENCES faculty (id),\n  CONSTRAINT ck_study_program_code CHECK (REGEXP_LIKE(code, '^[A-Z0-9][A-Z0-9_-]{0,19}$', 'c')),\n  CONSTRAINT ck_study_program_level CHECK (level IN ('D3', 'D4', 'S1', 'S2', 'S3', 'PROFESI'))\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+    ]
+  },
+  {
+    "version": 7,
+    "description": "lecturer student",
+    "filename": "V7__lecturer_student.sql",
+    "checksum": "d9197332099476a99071f7ce6e0e06736f1e2f785746a8c65c5ec93b527ab4ca",
+    "statements": [
+      "-- Dosen dan mahasiswa (dokumen 05, ERD: APP_USER ||--o| STUDENT/LECTURER).\n--\n-- Setiap mahasiswa punya tepat satu akun login (username = NIM); \"data milik sendiri\" berarti\n-- student.user_id = pengguna yang sedang masuk. Dosen boleh belum punya akun.\n\nCREATE TABLE lecturer (\n  id                BINARY(16)   NOT NULL,\n  user_id           BINARY(16)   NULL,\n  nidn              VARCHAR(20)  NULL,\n  full_name         VARCHAR(150) NOT NULL,\n  email             VARCHAR(254) NULL,\n  study_program_id  BINARY(16)   NULL,\n  status            VARCHAR(20)  NOT NULL DEFAULT 'ACTIVE',\n  created_at        DATETIME(6)  NOT NULL DEFAULT CURRENT_TIMESTAMP(6),\n  created_by        BINARY(16)   NULL,\n  updated_at        DATETIME(6)  NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),\n  updated_by        BINARY(16)   NULL,\n  version           BIGINT       NOT NULL DEFAULT 0,\n  PRIMARY KEY (id),\n  UNIQUE KEY uk_lecturer_user (user_id),\n  UNIQUE KEY uk_lecturer_nidn (nidn),\n  KEY idx_lecturer_study_program (study_program_id),\n  CONSTRAINT fk_lecturer_user FOREIGN KEY (user_id) REFERENCES app_user (id),\n  CONSTRAINT fk_lecturer_study_program FOREIGN KEY (study_program_id) REFERENCES study_program (id),\n  CONSTRAINT ck_lecturer_status CHECK (status IN ('ACTIVE', 'INACTIVE'))\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci",
+      "CREATE TABLE student (\n  id                BINARY(16)   NOT NULL,\n  user_id           BINARY(16)   NOT NULL,\n  nim               VARCHAR(20)  NOT NULL,\n  full_name         VARCHAR(150) NOT NULL,\n  study_program_id  BINARY(16)   NOT NULL,\n  entry_year        SMALLINT     NOT NULL,\n  status            VARCHAR(20)  NOT NULL DEFAULT 'ACTIVE',\n  gender            CHAR(1)      NULL,\n  birth_place       VARCHAR(100) NULL,\n  birth_date        DATE         NULL,\n  phone             VARCHAR(30)  NULL,\n  address           VARCHAR(500) NULL,\n  advisor_id        BINARY(16)   NULL,\n  created_at        DATETIME(6)  NOT NULL DEFAULT CURRENT_TIMESTAMP(6),\n  created_by        BINARY(16)   NULL,\n  updated_at        DATETIME(6)  NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),\n  updated_by        BINARY(16)   NULL,\n  version           BIGINT       NOT NULL DEFAULT 0,\n  PRIMARY KEY (id),\n  UNIQUE KEY uk_student_user (user_id),\n  UNIQUE KEY uk_student_nim (nim),\n  KEY idx_student_study_program (study_program_id, entry_year),\n  KEY idx_student_advisor (advisor_id),\n  CONSTRAINT fk_student_user FOREIGN KEY (user_id) REFERENCES app_user (id),\n  CONSTRAINT fk_student_study_program FOREIGN KEY (study_program_id) REFERENCES study_program (id),\n  CONSTRAINT fk_student_advisor FOREIGN KEY (advisor_id) REFERENCES lecturer (id),\n  CONSTRAINT ck_student_status CHECK (status IN ('ACTIVE', 'LEAVE', 'GRADUATED', 'DROPPED_OUT', 'INACTIVE')),\n  CONSTRAINT ck_student_gender CHECK (gender IS NULL OR gender IN ('L', 'P')),\n  CONSTRAINT ck_student_entry_year CHECK (entry_year BETWEEN 1950 AND 2100)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+    ]
+  },
+  {
+    "version": 8,
+    "description": "seed academic permissions",
+    "filename": "V8__seed_academic_permissions.sql",
+    "checksum": "73f695aad9597da4ccbd513e01bf91f393af7fa28a306712cda38983a60ac967",
+    "statements": [
+      "-- Izin data akademik dan peran bawaan MAHASISWA.\n--\n-- Kode izin harus sama dengan siakad-backend pkg/permission. MAHASISWA adalah peran bawaan: tidak\n-- dapat dihapus, kodenya tetap, tetapi izinnya boleh disesuaikan Super Admin lewat UI. Migrasi\n-- berikutnya hanya MENAMBAH izin ke peran ini (INSERT IGNORE), tidak menimpa penyesuaian.\n\nINSERT INTO permission (code, module, description, self_service, sort_order) VALUES\n  ('faculty:read',     'Fakultas & Prodi', 'Lihat fakultas dan program studi', 0, 50),\n  ('faculty:write',    'Fakultas & Prodi', 'Tambah, ubah, dan hapus fakultas serta program studi', 0, 60),\n  ('lecturer:read',    'Dosen',            'Lihat data dosen', 0, 70),\n  ('lecturer:write',   'Dosen',            'Tambah dan ubah data dosen', 0, 80),\n  ('student:read',     'Mahasiswa',        'Lihat data semua mahasiswa', 0, 90),\n  ('student:write',    'Mahasiswa',        'Tambah dan ubah data mahasiswa, kirim aktivasi akun', 0, 100),\n  ('student:read_own', 'Mahasiswa',        'Lihat biodata diri sendiri (swalayan)', 1, 110)",
+      "INSERT INTO role_permission (role_id, permission_code)\nSELECT r.id, p.code\n  FROM role r\n  JOIN permission p ON p.code IN ('faculty:read', 'faculty:write', 'lecturer:read', 'lecturer:write',\n                                  'student:read', 'student:write', 'student:read_own')\n WHERE r.code = 'SUPER_ADMIN'",
+      "INSERT INTO role (id, code, name, description, is_builtin) VALUES (\n  UUID_TO_BIN('01938a70-0000-7000-8100-000000000002'),\n  'MAHASISWA',\n  'Mahasiswa',\n  'Peran bawaan mahasiswa, diberikan otomatis saat data mahasiswa dibuat. Izinnya dapat disesuaikan Super Admin.',\n  1\n)",
+      "INSERT INTO role_permission (role_id, permission_code)\nSELECT r.id, 'student:read_own' FROM role r WHERE r.code = 'MAHASISWA'"
+    ]
+  },
+  {
+    "version": 9,
+    "description": "room",
+    "filename": "V9__room.sql",
+    "checksum": "ef0bff6a2dec1cd1e814909a27c8ab32d0118711efbb29b847a096088a6df21b",
+    "statements": [
+      "-- Ruang kuliah (master data). Contoh tutorial \"menambah fitur\" — lihat DEVELOPMENT.md siakad-backend.\n--\n-- Pola tabel SIAKAD: PK UUID v7 BINARY(16), waktu DATETIME(6) UTC, kolom audit (created_*/updated_*),\n-- version untuk optimistic locking, dan CHECK (bukan ENUM) agar nilai baru cukup lewat migrasi kecil.\n\nCREATE TABLE room (\n  id          BINARY(16)   NOT NULL,\n  code        VARCHAR(20)  NOT NULL,\n  name        VARCHAR(100) NOT NULL,\n  building    VARCHAR(100) NOT NULL,\n  floor       SMALLINT     NULL,\n  capacity    SMALLINT     NOT NULL,\n  type        VARCHAR(20)  NOT NULL,\n  status      VARCHAR(20)  NOT NULL DEFAULT 'ACTIVE',\n  notes       VARCHAR(500) NULL,\n  created_at  DATETIME(6)  NOT NULL DEFAULT CURRENT_TIMESTAMP(6),\n  created_by  BINARY(16)   NULL,\n  updated_at  DATETIME(6)  NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),\n  updated_by  BINARY(16)   NULL,\n  version     BIGINT       NOT NULL DEFAULT 0,\n  PRIMARY KEY (id),\n  UNIQUE KEY uk_room_code (code),\n  KEY idx_room_building (building),\n  CONSTRAINT ck_room_code CHECK (REGEXP_LIKE(code, '^[A-Z0-9][A-Z0-9_-]{0,19}$', 'c')),\n  CONSTRAINT ck_room_floor CHECK (floor IS NULL OR floor BETWEEN -5 AND 100),\n  CONSTRAINT ck_room_capacity CHECK (capacity BETWEEN 1 AND 1000),\n  CONSTRAINT ck_room_type CHECK (type IN ('KELAS', 'LAB', 'AULA', 'SEMINAR')),\n  CONSTRAINT ck_room_status CHECK (status IN ('ACTIVE', 'INACTIVE'))\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+    ]
+  },
+  {
+    "version": 10,
+    "description": "seed room permissions",
+    "filename": "V10__seed_room_permissions.sql",
+    "checksum": "0ea0c8bc760e45f6a30047531dde621a1f6c4e0bb5cae0f40391f86be868b111",
+    "statements": [
+      "-- Izin modul Ruang Kuliah (langkah 2 tutorial). Kode izin harus sama dengan konstanta di\n-- siakad-backend pkg/permission (permission.RoomRead / permission.RoomWrite).\n\nINSERT INTO permission (code, module, description, self_service, sort_order) VALUES\n  ('room:read',  'Ruang Kuliah', 'Lihat data ruang kuliah', 0, 120),\n  ('room:write', 'Ruang Kuliah', 'Tambah, ubah, dan hapus ruang kuliah', 0, 130)",
+      "-- Agar daftar izin Super Admin di UI lengkap (secara efektif Super Admin sudah memiliki semua izin).\nINSERT INTO role_permission (role_id, permission_code)\nSELECT r.id, p.code\n  FROM role r\n  JOIN permission p ON p.code IN ('room:read', 'room:write')\n WHERE r.code = 'SUPER_ADMIN'"
+    ]
+  },
+  {
+    "version": 11,
+    "description": "seed role dosen",
+    "filename": "V11__seed_role_dosen.sql",
+    "checksum": "84ef319a5b4fca4c3b09dd04727c422a159481b8ebe5ddbdef7cb62a22b4fa79",
+    "statements": [
+      "INSERT INTO role (id, code, name, description, is_builtin) VALUES (\n  UUID_TO_BIN('01938a70-0000-7000-8100-000000000003'),\n  'DOSEN',\n  'Dosen',\n  'Peran bawaan dosen, diberikan otomatis saat akun login dosen dibuat. Izinnya dapat disesuaikan Super Admin.',\n  1\n)"
+    ]
+  },
+  {
+    "version": 12,
+    "description": "academic term",
+    "filename": "V12__academic_term.sql",
+    "checksum": "6404caf4aac495a969322b95963b4bc35559cb230f45c7686cd70c1cce2aefab",
+    "statements": [
+      "-- Periode akademik (tahun akademik + semester). Dipakai modul kelas & jadwal, KRS, dan nilai.\n--\n-- Tahun akademik disimpan sebagai tahun awalnya (2026 = \"2026/2027\"), jadi tidak perlu tabel\n-- academic_year tersendiri. Kode periode mengikuti format PDDikti: <tahun><1|2|3>\n-- (1 = ganjil, 2 = genap, 3 = pendek), dihitung database agar selalu konsisten.\n--\n-- Hanya SATU periode yang boleh aktif: active_flag bernilai 1 untuk periode aktif dan NULL untuk\n-- yang lain, dan UNIQUE KEY mengizinkan banyak NULL. Aplikasi mengganti periode aktif dalam satu\n-- transaksi (nonaktifkan yang lama, aktifkan yang baru).\n\nCREATE TABLE academic_term (\n  id              BINARY(16)   NOT NULL,\n  start_year      SMALLINT     NOT NULL,\n  semester        VARCHAR(10)  NOT NULL,\n  code            CHAR(5)      GENERATED ALWAYS AS (\n                    CONCAT(start_year, CASE semester WHEN 'GANJIL' THEN '1' WHEN 'GENAP' THEN '2' ELSE '3' END)\n                  ) STORED,\n  start_date      DATE         NOT NULL,\n  end_date        DATE         NOT NULL,\n  krs_start_date  DATE         NULL,\n  krs_end_date    DATE         NULL,\n  is_active       TINYINT(1)   NOT NULL DEFAULT 0,\n  active_flag     TINYINT      GENERATED ALWAYS AS (IF(is_active = 1, 1, NULL)) STORED,\n  created_at      DATETIME(6)  NOT NULL DEFAULT CURRENT_TIMESTAMP(6),\n  created_by      BINARY(16)   NULL,\n  updated_at      DATETIME(6)  NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),\n  updated_by      BINARY(16)   NULL,\n  version         BIGINT       NOT NULL DEFAULT 0,\n  PRIMARY KEY (id),\n  UNIQUE KEY uk_academic_term_period (start_year, semester),\n  UNIQUE KEY uk_academic_term_code (code),\n  UNIQUE KEY uk_academic_term_active (active_flag),\n  CONSTRAINT ck_academic_term_year CHECK (start_year BETWEEN 2000 AND 2100),\n  CONSTRAINT ck_academic_term_semester CHECK (semester IN ('GANJIL', 'GENAP', 'PENDEK')),\n  CONSTRAINT ck_academic_term_dates CHECK (end_date > start_date),\n  CONSTRAINT ck_academic_term_krs_pair CHECK ((krs_start_date IS NULL) = (krs_end_date IS NULL)),\n  CONSTRAINT ck_academic_term_krs_dates CHECK (\n    krs_start_date IS NULL OR (krs_start_date <= krs_end_date AND krs_end_date <= end_date))\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+    ]
+  },
+  {
+    "version": 13,
+    "description": "seed academic term permissions",
+    "filename": "V13__seed_academic_term_permissions.sql",
+    "checksum": "f17f66bfe804f569a41be06b7aeabf1d0ab9a5f87652c7d2fc3918b43509f1eb",
+    "statements": [
+      "-- Izin modul Periode Akademik. Kode izin harus sama dengan konstanta di siakad-backend\n-- pkg/permission (permission.AcademicTermRead / permission.AcademicTermWrite).\n--\n-- Periode yang sedang aktif (GET /academic-terms/active) dapat dibaca semua pengguna yang masuk\n-- tanpa izin ini, karena dosen dan mahasiswa membutuhkannya untuk jadwal dan KRS.\n\nINSERT INTO permission (code, module, description, self_service, sort_order) VALUES\n  ('academic_term:read',  'Periode Akademik', 'Lihat daftar periode akademik', 0, 140),\n  ('academic_term:write', 'Periode Akademik', 'Tambah, ubah, hapus, dan aktifkan periode akademik', 0, 150)",
+      "-- Agar daftar izin Super Admin di UI lengkap (secara efektif Super Admin sudah memiliki semua izin).\nINSERT INTO role_permission (role_id, permission_code)\nSELECT r.id, p.code\n  FROM role r\n  JOIN permission p ON p.code IN ('academic_term:read', 'academic_term:write')\n WHERE r.code = 'SUPER_ADMIN'"
+    ]
+  }
+]

@@ -1,4 +1,6 @@
 bin
+node_modules
+test
 .git
 .idea
 .vscode
